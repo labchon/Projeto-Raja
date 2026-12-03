@@ -1,4 +1,4 @@
-﻿const SHEET_ENDPOINT = window.RAJA_CONFIG?.sheetEndpoint || "";
+const SHEET_ENDPOINT = window.RAJA_CONFIG?.sheetEndpoint || "";
 
 const langButtons = document.querySelectorAll("[data-lang-btn]");
 const tabButtons = document.querySelectorAll("[data-tab-btn]");
@@ -15,57 +15,17 @@ const photoPt = document.getElementById("photo");
 const photoEn = document.getElementById("photoEn");
 const form = document.getElementById("observationForm");
 const feedback = document.getElementById("formFeedback");
-const submitButtons = form.querySelectorAll('button[type="submit"]');
 
 let currentLanguage = "pt";
 let consentAccepted = false;
 let consentLogged = false;
-let consentSending = false;
-let isSubmittingObservation = false;
-let lastObservationSignature = "";
-const MAX_IMAGE_DIMENSION = 1280;
-const JPEG_QUALITY = 0.72;
-const MAX_PHOTO_COUNT = 5;
-const MAX_TOTAL_DATAURL_CHARS = 9 * 1024 * 1024;
-const SMALL_IMAGE_BYPASS_BYTES = 900 * 1024;
-
-function clearFeedback() {
-  feedback.textContent = "";
-  feedback.classList.remove("success");
-}
-
-function setFeedback(message, isSuccess = false) {
-  feedback.textContent = message;
-  feedback.classList.toggle("success", isSuccess);
-}
-
-function setSubmitButtonsState(disabled) {
-  submitButtons.forEach((btn) => {
-    btn.disabled = disabled;
-  });
-}
 
 function setLanguage(lang) {
   currentLanguage = lang;
   document.querySelectorAll(".lang-pt").forEach((el) => el.classList.toggle("hidden", lang !== "pt"));
   document.querySelectorAll(".lang-en").forEach((el) => el.classList.toggle("hidden", lang !== "en"));
-  syncLanguageFieldStates(lang);
   langButtons.forEach((btn) => btn.classList.toggle("active", btn.dataset.langBtn === lang));
   updateConsentUI();
-}
-
-function syncLanguageFieldStates(lang) {
-  const ptActive = lang === "pt";
-  document
-    .querySelectorAll(".lang-pt input, .lang-pt select, .lang-pt textarea, .lang-pt button")
-    .forEach((field) => {
-      field.disabled = !ptActive;
-    });
-  document
-    .querySelectorAll(".lang-en input, .lang-en select, .lang-en textarea, .lang-en button")
-    .forEach((field) => {
-      field.disabled = ptActive;
-    });
 }
 
 function setActiveTab(tabName) {
@@ -97,32 +57,12 @@ function getActiveFileInput() {
   return currentLanguage === "pt" ? photoPt : photoEn;
 }
 
-function buildObservationSignature() {
-  const activePhoto = getActiveFileInput();
-  const photoSignature = Array.from(activePhoto?.files || [])
-    .map((file) => `${file.name}:${file.size}:${file.lastModified}`)
-    .join("|");
-
-  return [
-    currentLanguage,
-    getActiveConsentName(),
-    getActiveConsentEmail(),
-    getActiveFieldValue("popularName", "popularNameEn"),
-    getActiveFieldValue("scientificName", "scientificNameEn"),
-    getActiveFieldValue("location", "locationEn"),
-    currentLanguage === "pt" ? document.getElementById("sex").value : document.getElementById("sexEn").value,
-    currentLanguage === "pt" ? document.getElementById("observedAt").value : document.getElementById("observedAtEn").value,
-    getActiveFieldValue("notes", "notesEn"),
-    photoSignature,
-  ].join("::");
-}
-
 function updateConsentUI() {
   const checked = currentLanguage === "pt" ? consentCheckPt.checked : consentCheckEn.checked;
   const identityOk = getActiveConsentName() && getActiveConsentEmail();
   consentAccepted = checked && Boolean(identityOk);
   continueBtn.disabled = !consentAccepted;
-  continueBtn.textContent = currentLanguage === "pt" ? "Continuar para observação" : "Continue to observation";
+  continueBtn.textContent = currentLanguage === "pt" ? "Continuar para observacao" : "Continue to observation";
 }
 
 function getConsentPayload() {
@@ -145,47 +85,93 @@ function fileToDataUrl(file) {
   });
 }
 
-async function imageToOptimizedDataUrl(file) {
-  if (!file.type.startsWith("image/")) {
-    return fileToDataUrl(file);
-  }
+const MAX_VIDEO_SECONDS = 20;
 
-  // Evita custo de processamento para JPEGs pequenos.
-  if ((file.type === "image/jpeg" || file.type === "image/jpg") && file.size <= SMALL_IMAGE_BYPASS_BYTES) {
-    return fileToDataUrl(file);
-  }
+function getVideoDuration(file) {
+  return new Promise((resolve, reject) => {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement("video");
+    video.preload = "metadata";
+    video.onloadedmetadata = () => {
+      URL.revokeObjectURL(url);
+      resolve(video.duration);
+    };
+    video.onerror = () => {
+      URL.revokeObjectURL(url);
+      reject(new Error(`Nao foi possivel ler o video: ${file.name}`));
+    };
+    video.src = url;
+  });
+}
 
-  try {
-    const bitmap = await createImageBitmap(file);
-    let { width, height } = bitmap;
-    const maxSide = Math.max(width, height);
-    if (maxSide > MAX_IMAGE_DIMENSION) {
-      const scale = MAX_IMAGE_DIMENSION / maxSide;
-      width = Math.round(width * scale);
-      height = Math.round(height * scale);
+const MAX_FILE_MB = 25;
+const MAX_TOTAL_MB = 35;
+const BYTES_PER_MB = 1024 * 1024;
+
+async function validateMediaFiles(fileList) {
+  const files = Array.from(fileList || []);
+  const totalBytes = files.reduce((sum, file) => sum + file.size, 0);
+  if (totalBytes > MAX_TOTAL_MB * BYTES_PER_MB) {
+    const totalMb = (totalBytes / BYTES_PER_MB).toFixed(1);
+    return currentLanguage === "pt"
+      ? `Os arquivos somam ${totalMb} MB. O limite total e de ${MAX_TOTAL_MB} MB.`
+      : `The files add up to ${totalMb} MB. The total limit is ${MAX_TOTAL_MB} MB.`;
+  }
+  for (const file of files) {
+    if (file.size > MAX_FILE_MB * BYTES_PER_MB) {
+      const fileMb = (file.size / BYTES_PER_MB).toFixed(1);
+      return currentLanguage === "pt"
+        ? `O arquivo "${file.name}" tem ${fileMb} MB. O limite e de ${MAX_FILE_MB} MB por arquivo.`
+        : `The file "${file.name}" is ${fileMb} MB. The limit is ${MAX_FILE_MB} MB per file.`;
     }
+    const isImage = file.type.startsWith("image/");
+    const isVideo = file.type.startsWith("video/");
+    if (!isImage && !isVideo) {
+      return currentLanguage === "pt"
+        ? `Arquivo nao suportado: ${file.name}. Envie apenas imagens ou videos.`
+        : `Unsupported file: ${file.name}. Please upload only images or videos.`;
+    }
+    if (isVideo) {
+      let duration;
+      try {
+        duration = await getVideoDuration(file);
+      } catch (_error) {
+        return currentLanguage === "pt"
+          ? `Nao foi possivel ler o video: ${file.name}.`
+          : `Could not read the video: ${file.name}.`;
+      }
+      if (!Number.isFinite(duration) || duration > MAX_VIDEO_SECONDS) {
+        return currentLanguage === "pt"
+          ? `O video "${file.name}" deve ter no maximo ${MAX_VIDEO_SECONDS} segundos.`
+          : `The video "${file.name}" must be at most ${MAX_VIDEO_SECONDS} seconds long.`;
+      }
+    }
+  }
+  return "";
+}
 
-    const canvas = document.createElement("canvas");
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext("2d", { alpha: false });
-    ctx.drawImage(bitmap, 0, 0, width, height);
-    bitmap.close();
-
-    return canvas.toDataURL("image/jpeg", JPEG_QUALITY);
-  } catch {
-    return fileToDataUrl(file);
+async function handleMediaChange(event) {
+  const input = event.target;
+  const error = await validateMediaFiles(input.files);
+  if (error) {
+    input.value = "";
+    feedback.textContent = error;
+  } else {
+    feedback.textContent = "";
   }
 }
+
+photoPt.addEventListener("change", handleMediaChange);
+photoEn.addEventListener("change", handleMediaChange);
 
 async function serializeFiles(fileList) {
   const files = Array.from(fileList || []);
   const serialized = await Promise.all(
     files.map(async (file) => ({
       name: file.name,
-      type: "image/jpeg",
+      type: file.type || "application/octet-stream",
       size: file.size,
-      dataUrl: await imageToOptimizedDataUrl(file),
+      dataUrl: await fileToDataUrl(file),
     })),
   );
   return serialized;
@@ -194,7 +180,6 @@ async function serializeFiles(fileList) {
 async function getObservationPayload() {
   const activePhoto = getActiveFileInput();
   const photos = await serializeFiles(activePhoto?.files);
-  const totalDataUrlChars = photos.reduce((acc, photo) => acc + (photo.dataUrl ? photo.dataUrl.length : 0), 0);
   return {
     type: "observation",
     language: currentLanguage,
@@ -208,44 +193,59 @@ async function getObservationPayload() {
     notes: getActiveFieldValue("notes", "notesEn"),
     photoCount: photos.length,
     photos,
-    totalDataUrlChars,
     submittedAt: new Date().toISOString(),
   };
 }
 
 async function sendToSheet(payload) {
-  if (!SHEET_ENDPOINT) {
-    throw new Error("Endpoint não configurado no config.js.");
-  }
+  if (!SHEET_ENDPOINT) return { ok: true, mock: true };
 
   try {
-    // O mode: "no-cors" volta a ser obrigatório para o bloqueio do Google não barrar o envio
+    const response = await fetch(SHEET_ENDPOINT, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+
+    const data = await response.json().catch(() => ({}));
+
+    if (!response.ok) {
+      throw new Error(`Falha ao enviar para a planilha (HTTP ${response.status}).`);
+    }
+
+    if (data?.ok === false) {
+      const suffix = data?.requestId ? ` requestId=${data.requestId}` : "";
+      throw new Error(`${data.error || "Erro no Apps Script."}${suffix}`);
+    }
+
+    return { ok: true, confirmed: true, requestId: data?.requestId || "" };
+  } catch (error) {
+    // Fallback para ambiente local/file:// e restricoes CORS.
     await fetch(SHEET_ENDPOINT, {
       method: "POST",
       mode: "no-cors",
       headers: { "Content-Type": "text/plain;charset=utf-8" },
       body: JSON.stringify(payload),
     });
-
-    // Como o Google oculta a resposta, assumimos o sucesso caso não haja erro de conexão (CATCH)
-    return { ok: true, confirmed: true };
-    
-  } catch (error) {
-    throw new Error("Falha na rede: Sem conexão com a internet ou firewall bloqueando o envio.");
+    return { ok: false, fallback: true, confirmed: false, error: error?.message || "Falha desconhecida." };
   }
 }
+
+langButtons.forEach((button) => {
+  button.addEventListener("click", () => setLanguage(button.dataset.langBtn));
+});
 
 tabButtons.forEach((button) => {
   button.addEventListener("click", () => {
     const tab = button.dataset.tabBtn;
     if (tab === "observation" && !consentAccepted) {
-      setFeedback(currentLanguage === "pt"
-        ? "É necessário aceitar o termo antes de avançar."
-        : "You must accept the consent form before continuing.");
+      feedback.textContent = currentLanguage === "pt"
+        ? "E necessario aceitar o termo antes de avancar."
+        : "You must accept the consent form before continuing.";
       setActiveTab("consent");
       return;
     }
-    clearFeedback();
+    feedback.textContent = "";
     setActiveTab(tab);
   });
 });
@@ -282,31 +282,34 @@ consentEmailEn.addEventListener("input", () => {
   updateConsentUI();
 });
 
-continueBtn.addEventListener("click", () => {
+continueBtn.addEventListener("click", async () => {
   if (!consentAccepted) return;
-  if (!consentLogged && !consentSending) {
-    consentSending = true;
-    sendToSheet(getConsentPayload())
-      .then((result) => {
-        consentLogged = Boolean(result.confirmed);
-      })
-      .catch(() => {})
-      .finally(() => {
-        consentSending = false;
-      });
+  try {
+    if (!consentLogged) {
+      const result = await sendToSheet(getConsentPayload());
+      consentLogged = Boolean(result.confirmed);
+      if (!result.confirmed) {
+        feedback.textContent = currentLanguage === "pt"
+          ? `Consentimento sem confirmacao. Detalhe: ${result.error || "sem resposta do Apps Script"}.`
+          : `Consent submitted without confirmation. Detail: ${result.error || "no Apps Script response"}.`;
+      }
+    }
+  } catch (_error) {
+    feedback.textContent = currentLanguage === "pt"
+      ? "Nao foi possivel confirmar envio agora. Voce pode continuar e enviar ao final."
+      : "Could not confirm submission now. You can continue and submit at the end.";
   }
-  clearFeedback();
+  if (!feedback.textContent) feedback.textContent = "";
   setActiveTab("observation");
 });
 
 form.addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (isSubmittingObservation) return;
-  clearFeedback();
+  feedback.textContent = "";
 
   if (!consentAccepted) {
     setActiveTab("consent");
-    setFeedback("Aceite o termo de consentimento para enviar a observação.");
+    feedback.textContent = "Aceite o termo de consentimento para enviar a observacao.";
     return;
   }
 
@@ -321,53 +324,33 @@ form.addEventListener("submit", async (event) => {
     !photo.files?.length;
 
   if (missingRequired) {
-    setFeedback("Preencha os campos obrigatórios: nome, e-mail, local, data e foto.");
+    feedback.textContent = "Preencha os campos obrigatorios: nome, e-mail, data, local e foto ou video.";
     return;
   }
 
-  const currentSignature = buildObservationSignature();
-  if (currentSignature === lastObservationSignature) {
-    setFeedback("Esse preenchimento ja foi enviado. Altere os dados para enviar novamente.");
-    return;
-  }
-
-  if ((photo.files?.length || 0) > MAX_PHOTO_COUNT) {
-    setFeedback(`Envie no máximo ${MAX_PHOTO_COUNT} fotos por observação.`);
+  const mediaError = await validateMediaFiles(photo.files);
+  if (mediaError) {
+    feedback.textContent = mediaError;
     return;
   }
 
   try {
-    isSubmittingObservation = true;
-    setSubmitButtonsState(true);
-    setFeedback(currentLanguage === "pt" ? "Processando fotos..." : "Processing photos...");
     const payload = await getObservationPayload();
-    if (payload.totalDataUrlChars > MAX_TOTAL_DATAURL_CHARS) {
-      throw new Error("As fotos estao muito pesadas. Envie menos fotos ou imagens menores.");
-    }
-    setFeedback(currentLanguage === "pt" ? "Enviando observação..." : "Sending observation...");
     const result = await sendToSheet(payload);
     form.reset();
     if (!SHEET_ENDPOINT) {
-      setFeedback("Observação validada. Configure window.RAJA_CONFIG.sheetEndpoint em config.js.");
+      feedback.textContent = "Observacao validada. Configure window.RAJA_CONFIG.sheetEndpoint em config.js.";
     } else if (result.confirmed) {
-      lastObservationSignature = currentSignature;
-      setFeedback(
-        currentLanguage === "pt" ? "Sua observação foi salva" : "Your observation has been saved",
-        true,
-      );
+      feedback.textContent = "Observação concluída, Obrigado";
     } else {
-      setFeedback(currentLanguage === "pt"
-        ? `Envio sem confirmacao. Detalhe: ${result.warning || result.error || "sem resposta do Apps Script"}.`
-        : `Submission without confirmation. Detail: ${result.error || "no Apps Script response"}.`);
+      feedback.textContent = currentLanguage === "pt"
+        ? `Envio sem confirmacao. Detalhe: ${result.error || "sem resposta do Apps Script"}.`
+        : `Submission without confirmation. Detail: ${result.error || "no Apps Script response"}.`;
     }
   } catch (error) {
-    setFeedback(error.message);
-  } finally {
-    isSubmittingObservation = false;
-    setSubmitButtonsState(false);
+    feedback.textContent = error.message;
   }
 });
 
 setLanguage("pt");
 setActiveTab("consent");
-
